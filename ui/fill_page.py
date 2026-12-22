@@ -12,6 +12,7 @@ from fitness import ZONES, form_value, project, workout_hours, workout_load
 from forecast import event_loads, plan_races, race_load, start_state
 from import_plan import ImportError_, append_row, set_config
 from master import FILL_AHEAD_DAYS, FILL_PREFIX, fill_status, fill_tag_fits, summarize, tag_of
+from refresh import ADJUST_MAX, ADJUST_MIN, ADJUST_STEP, suggestion, summary, tracking
 from planlib import (
     DAYS,
     PlanError,
@@ -27,7 +28,8 @@ from ui.common import sidebar, workbook_path
 
 FILL_SHEET = "Fill"
 # the record of each pushed gap, with the forecast at push time (for comparing with what actually happens)
-FILL_HEADERS = ["plan_tag", "date", "workout_id", "load", "note", "fitness", "fatigue", "form", "pushed"]
+FILL_HEADERS = ["plan_tag", "date", "workout_id", "load", "note", "fitness", "fatigue", "form", "pushed", "adjust"]
+WELLNESS_DAYS = 120  # actual fitness history read for "How it's tracking" (a gap is at most ~90 days ahead)
 QUALITY_CHOICES = ["tempo", "threshold", "interval", "fartlek", "hills", "steady"]
 ZONE_COLOURS = {"transition": "#fff2cc", "fresh": "#cfe2f3", "grey": "#eeeeee", "optimal": "#d9ead3",
                 "high risk": "#f4cccc"}
@@ -53,7 +55,7 @@ def load_intervals():
     try:
         st.session_state.fill_data = {
             "events": client.list_events(today - timedelta(days=60), today + timedelta(days=550)),
-            "wellness": client.wellness(today - timedelta(days=3), today),
+            "wellness": client.wellness(today - timedelta(days=WELLNESS_DAYS), today),
             "run": client.run_settings()}
         st.session_state.pop("fill_error", None)
     except Exception as e:  # network or API trouble: show it, don't crash the page
@@ -230,6 +232,49 @@ def save_rules(rules):
 
 st.button("Save rules", disabled=rules == saved, on_click=save_rules, args=(rules,))
 
+old_tags = {tag_of(e) for e in events if tag_of(e).startswith(FILL_PREFIX)
+            and first <= to_date(e["start_date_local"]) <= gap[1]}
+running = sorted(t for t in old_tags if first <= today and fill_tag_fits(t, first, today))
+tag = running[0] if running else f"{FILL_PREFIX}{first.isoformat()}"  # a gap under way keeps its tag
+
+# ---------- how a gap under way is tracking (ROADMAP step 6) ----------
+if running:
+    st.subheader("How it's tracking")
+    track = tracking(sheets.get("fill", []), data["wellness"], tag, today)
+    status = summary(track)
+    if status is None:
+        st.info(f"No forecast saved for `{tag}` before today, so there's nothing to compare yet. The forecast "
+                "is saved on the Fill tab when you push a gap from this page.")
+    else:
+        t1, t2, t3 = st.columns(3)
+        t1.metric("Fitness", f"{status['fitness']:.1f}", f"{status['fitness_diff']:+.1f} vs forecast")
+        t2.metric("Form now", f"{status['form']:.0f}", status["form_zone"], delta_color="off")
+        t3.metric("Lowest form", f"{status['lowest_form']:.0f}", f"{status['lowest_form_date']:%b %d}", delta_color="off")
+        frame = pd.DataFrame([{"date": r["date"], "Fitness (forecast)": r["fitness"],
+                               "Fitness (actual)": r["actual_fitness"], "Form (forecast)": r["form"],
+                               "Form (actual)": r["actual_form"]} for r in track])
+        lines = frame.melt("date", var_name="line", value_name="value")
+        names = ["Fitness (forecast)", "Fitness (actual)", "Form (forecast)", "Form (actual)"]
+        st.altair_chart(alt.Chart(lines).mark_line().encode(
+            x=alt.X("date:T", title=None), y=alt.Y("value:Q", title=None),
+            color=alt.Color("line:N", scale=alt.Scale(domain=names, range=["#1f77b4", "#1f77b4", "#2ca02c", "#2ca02c"]),
+                            legend=alt.Legend(title=None)),
+            strokeDash=alt.StrokeDash("line:N", scale=alt.Scale(domain=names, range=[[4, 4], [1, 0], [4, 4], [1, 0]]),
+                                      legend=None)), width="stretch")
+        st.caption(f"{status['days']} days compared, {status['first']:%b %d} to {status['last']:%b %d}. Dashed: the forecast "
+                   "saved when you pushed. Solid: Intervals.")
+        direction, reason = suggestion(status)
+        if direction == "easier":
+            st.warning(f"{reason} Consider a lower setting below, and watch the fitness at the end of the preview.")
+        elif direction == "harder":
+            st.success(f"{reason} You could try a higher setting below.")
+        else:
+            st.info(reason)
+
+st.slider("Rest of the gap (% of planned load)", ADJUST_MIN, ADJUST_MAX, 100, step=ADJUST_STEP, key="r_scale",
+          help="Scales the build and lighter weeks from today. Your ramp, 10% and form limits still hold.")
+scale = st.session_state.r_scale / 100
+
 # ---------- the plan for this gap ----------
 try:
     ctl, atl = start_state(data["wellness"], today)
@@ -241,8 +286,16 @@ c0, a0 = (base[-1][2], base[-1][3]) if base else (ctl, atl)
 window = [loads.get(first - timedelta(days=k), 0.0) for k in range(2, 30)]  # 4 weeks before, not race day
 result = fill(first, last, c0, a0, week, library, rules, unit, {"E": paces["E"], "LONG": paces["LONG"]}, load_of,
               after_race=before[1] if before else None, target_ctl=target_ctl,
-              recent_week_load=sum(window) / 4 or None, recent_long_load=max(window) or None)
+              recent_week_load=sum(window) / 4 or None, recent_long_load=max(window) or None, scale=scale)
 days, proj = result["days"], result["projection"]
+if scale > 1:
+    as_planned = fill(first, last, c0, a0, week, library, rules, unit, {"E": paces["E"], "LONG": paces["LONG"]},
+                      load_of, after_race=before[1] if before else None, target_ctl=target_ctl,
+                      recent_week_load=sum(window) / 4 or None, recent_long_load=max(window) or None)
+    extra = sum(v[1] for v in days.values()) / max(sum(v[1] for v in as_planned["days"].values()), 1) - 1
+    st.caption(f"Harder adds {extra:.0%} to the gap's load. Build weeks already sit at your ramp, 10% or form "
+               "limit, so mostly the lighter weeks get harder. Raise the ramp limit under Training rules to "
+               "build faster.")
 
 st.subheader("Preview")
 m1, m2, m3 = st.columns(3)
@@ -299,10 +352,6 @@ if result["new"]:
 
 # ---------- push ----------
 st.subheader("Push to Intervals.icu")
-old_tags = {tag_of(e) for e in events if tag_of(e).startswith(FILL_PREFIX)
-            and first <= to_date(e["start_date_local"]) <= gap[1]}
-running = sorted(t for t in old_tags if first <= today and fill_tag_fits(t, first, today))
-tag = running[0] if running else f"{FILL_PREFIX}{first.isoformat()}"  # a gap under way keeps its tag
 rows = [{"date": d, "workout_id": v[0]} for d, v in sorted(days.items()) if d >= today]
 st.write(f"**{len(rows)} workouts**, tagged `{tag}`."
          + (" This replaces the gap's earlier fill." if old_tags else ""))
@@ -317,7 +366,7 @@ def push_fill():
             if r["workout_id"] not in current:  # never overwrite
                 append_row(lib_ws, [r["workout_id"], r["category"], r["name"], r["workout_text"]])
                 current[r["workout_id"]] = r
-        write_fill(wb, tag, days, proj)
+        write_fill(wb, tag, days, proj, st.session_state.r_scale)
         save_workbook(wb, path)
         events_out = push.build_events({"plan_tag": tag}, current, rows, today)
         existing = client.list_events(today - push.CLEANUP_WINDOW, last + push.CLEANUP_WINDOW)
@@ -335,7 +384,7 @@ def push_fill():
     load_intervals()
 
 
-def write_fill(wb, tag, days, projection):
+def write_fill(wb, tag, days, projection, adjust=100):
     """Replace this tag's rows on the Fill tab (the record of what was pushed for a gap). Rows before
     the replanned days stay: a gap replanned while under way keeps its history."""
     if FILL_SHEET not in wb.sheetnames:
@@ -354,7 +403,7 @@ def write_fill(wb, tag, days, projection):
     for d, (wid, load, note) in sorted(days.items()):
         fitness, fatigue, form = forecast[d]
         append_row(ws, [tag, datetime.combine(d, datetime.min.time()), wid, round(load), note,
-                        round(fitness, 1), round(fatigue, 1), round(form, 1), pushed])
+                        round(fitness, 1), round(fatigue, 1), round(form, 1), pushed, adjust])
 
 
 confirm = st.checkbox(f"Send {len(rows)} workouts to my Intervals calendar and watch", key="fill_confirm")

@@ -162,3 +162,72 @@ def test_filler_split_by_a_plan_is_flagged_and_replaced(workbook, monkeypatch):
     next(b for b in at.button if b.label == "Push").click().run()
     assert {e["external_id"][:15] for e in fake.upserted} == {f"fill-{RACE_A + timedelta(days=1)}"}
     assert sorted(fake.deleted) == [f"{old}-{RACE_A + timedelta(days=d)}" for d in (3, 30)]  # under the old tag
+
+
+GAP_TAG = f"fill-{TODAY - timedelta(days=16)}"  # a fill pushed 16 days ago, still running
+B2 = TODAY + timedelta(days=40)
+
+
+class UnderWay(FakeIntervals):
+    """A gap under way: filler from 16 days ago until plan b, and 120 days of actual fitness."""
+
+    def __init__(self, behind=0.0):
+        super().__init__()
+        self.behind = behind
+
+    def list_events(self, oldest, newest):
+        fill = [{"start_date_local": f"{TODAY + timedelta(days=k)}T00:00:00", "name": "Easy 30",
+                 "category": "WORKOUT", "external_id": f"{GAP_TAG}-{TODAY + timedelta(days=k)}",
+                 "icu_training_load": 32} for k in range(-16, 40)]
+        plan = [{"start_date_local": f"{B2 + timedelta(days=k)}T00:00:00", "name": "Easy 30", "category": "WORKOUT",
+                 "external_id": f"b-{B2 + timedelta(days=k)}", "icu_training_load": 32} for k in range(21)]
+        return fill + plan
+
+    def wellness(self, oldest, newest):
+        return [{"id": (TODAY - timedelta(days=k)).isoformat(), "ctl": 40.0 - self.behind + 0.1 * (30 - k),
+                 "atl": 42.0} for k in range(121)]
+
+
+@pytest.fixture
+def under_way(workbook):
+    wb = openpyxl.load_workbook(workbook)
+    wb["Plans"]["G2"] = datetime.combine(TODAY - timedelta(days=60), datetime.min.time())  # plan a's race is past
+    ws = wb.create_sheet("Fill")
+    ws.append(["plan_tag", "date", "workout_id", "load", "note", "fitness", "fatigue", "form", "pushed"])
+    for k in range(-16, 40):
+        d = TODAY + timedelta(days=k)
+        ws.append([GAP_TAG, datetime.combine(d, datetime.min.time()), "EASY-30", 32, "easy",
+                   40.0 + 0.1 * (30 + k), 42.0, -2.0, datetime.combine(TODAY - timedelta(days=16), datetime.min.time())])
+    wb.save(workbook)
+    return workbook
+
+
+def test_tracking_compares_actual_with_forecast(under_way, monkeypatch):
+    at = page(monkeypatch, UnderWay())
+    assert not at.exception, at.exception
+    assert any(s.value == "How it's tracking" for s in at.subheader)
+    assert any("On track" in i.value for i in at.info)
+    assert "16 days compared" in " ".join(c.value for c in at.caption)
+
+
+def test_behind_suggests_easier_and_the_setting_is_recorded(under_way, monkeypatch):
+    fake = UnderWay(behind=4.0)
+    at = page(monkeypatch, fake)
+    assert not at.exception, at.exception
+    assert any("behind the forecast" in w.value for w in at.warning)
+    full = sum(at.dataframe[0].value["load"])
+    at.slider(key="r_scale").set_value(90).run()
+    assert sum(at.dataframe[0].value["load"]) < full  # the preview follows the setting
+    at.checkbox(key="fill_confirm").check().run()
+    next(b for b in at.button if b.label == "Push").click().run()
+    assert not at.exception and "Pushed" in at.success[0].value
+    assert {e["external_id"].rsplit("-", 3)[0] for e in fake.upserted} == {GAP_TAG}  # keeps the running tag
+    rows = list(openpyxl.load_workbook(under_way)["Fill"].iter_rows(min_row=2, values_only=True))
+    past = [r for r in rows if r[1].date() < TODAY]
+    assert len(past) == 16 and all(r[9] is None for r in past)  # the forecast history stays as it was
+    assert {r[9] for r in rows if r[1].date() >= TODAY} == {90}
+
+
+def test_a_new_gap_has_no_tracking(workbook, monkeypatch):
+    at = page(monkeypatch, FakeIntervals())
+    assert not any(s.value == "How it's tracking" for s in at.subheader)
