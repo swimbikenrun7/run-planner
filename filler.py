@@ -181,11 +181,14 @@ def plan_week(days, week, picker, load, quality_count, library, long_max=None):
 
 
 def fill(first, last, ctl, atl, week, library, rules, unit, targets, load_of,
-         after_race=None, target_ctl=None, recent_week_load=None, recent_long_load=None):
+         after_race=None, target_ctl=None, recent_week_load=None, recent_long_load=None, scale=1.0):
     """Plan the gap [first, last]. after_race: race distance ('half', ...) if the gap starts the
     day after a race. target_ctl: fitness the next plan's first week assumes (None: no next plan).
     recent_week_load / recent_long_load: the user's usual week and longest recent long run, the
     starting points for the 10% and long-run limits (default: what fitness implies).
+    scale: the "rest of the gap" setting (ROADMAP step 6) as a fraction of the planned load, e.g. 0.9.
+    It applies to the build and lighter weeks, not the recovery days. Every limit still holds, so a
+    build week that is already at the ramp, 10% or form limit can't go harder.
 
     Returns {"days": {date: (workout_id, load, note)}, "new": [Library rows to add],
     "projection": [(date, load, fitness, fatigue, form)]}.
@@ -216,14 +219,20 @@ def fill(first, last, ctl, atl, week, library, rules, unit, targets, load_of,
         lighter = (k + 1) % (rules["build_weeks"] + 1) == 0
         if lighter and last_build_load:
             goal_load = last_build_load * rules["recovery_week_pct"] / 100 * frac
+            goal_load = min(goal_load * scale, last_build_load * frac)  # never above the build week
             planned = plan_week(wk, week, picker, goal_load, 0, library)
         else:
             goal = c0 + rules["ramp_limit"] * frac  # keep building
             if target_ctl is not None and rules["between_plans"] == "match":
                 goal = min(goal, target_ctl) if c0 < target_ctl else c0  # to the next plan's level, then hold
             cap = (last_build_load or base_load) * (1 + rules["max_weekly_increase"] / 100) * frac
-            planned = best_week(wk, week, picker, rules, library, c0, a0, goal, floor, cap,
-                                picker.next_size("long", long_size))  # long run: one step up at most
+            long_max = picker.next_size("long", long_size)  # long run: one step up at most
+            before = list(picker.last_quality)
+            planned = best_week(wk, week, picker, rules, library, c0, a0, goal, floor, cap, long_max)
+            if scale < 1:  # easier: the same week at a smaller load (harder is already at the limits)
+                picker.last_quality = before
+                planned = plan_week(wk, week, picker, sum(v[1] for v in planned.values()) * scale,
+                                    rules["quality_per_week"], library, long_max)
             last_build_load = sum(v[1] for v in planned.values()) / frac
             long_size = picker.long_size or long_size
         days.update(planned)

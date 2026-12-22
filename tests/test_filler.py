@@ -83,3 +83,23 @@ def test_race_distance_guess_and_defaults():
     assert race_distance("Etsy-12wk-hm") == "half" and race_distance("spring marathon") == "marathon"
     assert rules_from_config({})["recovery_days"] == {"5k": 3, "10k": 4, "half": 7, "marathon": 14}
     assert DEFAULT_RULES["race_form_target"] == "grey"
+
+
+def test_easier_setting_lowers_every_build_week_and_keeps_recovery():
+    base, easier = run(), run(scale=0.9)
+    assert [easier["days"][FIRST + timedelta(days=k)] for k in range(4)] == \
+           [base["days"][FIRST + timedelta(days=k)] for k in range(4)]  # recovery days unchanged
+    for (wk, b), (_, e) in list(zip(weekly(base), weekly(easier)))[1:]:
+        assert e < b
+    assert easier["projection"][-1][2] < base["projection"][-1][2]
+
+
+def test_harder_setting_keeps_the_limits():
+    """Build weeks already sit at the ramp / 10% / form limits, so harder only lifts the lighter weeks,
+    and never above the build week before them."""
+    base, harder = weekly(run()), weekly(run(scale=1.3))
+    changed = [k for k, ((_, b), (_, h)) in enumerate(zip(base, harder)) if abs(h - b) > 0.01]
+    assert changed and all(harder[k][1] > base[k][1] for k in changed)
+    for k in changed:
+        assert harder[k][1] <= harder[k - 1][1]  # a lighter week stays lighter than the build week before it
+    assert min(p[4] for p in run(scale=1.3)["projection"]) > -30  # never into high risk
