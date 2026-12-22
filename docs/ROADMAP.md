@@ -52,7 +52,14 @@ layout already places a plan backward from a race date:
 The training rules are the user's to define before building: recovery length by race distance,
 the base-week mix, and the mileage ramp.
 
-**6. Proposed: refresh.** (Not started; the user's idea, 2026-10-25. **Revisit around Jan 3, 2027**,
+**6. Refresh.** Built 2026-12-22 on branch `refresh` (`refresh.py`, "How it's tracking" and the
+"Rest of the gap" setting on the Fill gaps page); to be tried around Jan 3, 2027. Notes from building:
+- With the user's ramp of 1.5, build weeks run only about 5% above holding fitness, so the setting is
+  strong on the easy side (sample: 95% roughly halves the build, 90% loses fitness) and weak on the hard
+  side: build weeks already sit at the ramp, 10% or form limit, so mostly the lighter weeks get harder.
+  If harder needs more room, the alternative is to let the setting scale the ramp too (the user's call).
+
+Original note (the user's idea, 2026-10-25. **Revisit around Jan 3, 2027**,
 after 4-5 weeks of the Nov 27 gap's filler: one full build cycle of 3 build weeks and a lighter week
 after the 4 recovery days, with about 5 weeks of the gap left to adjust. The Fill tab keeps the
 forecast from push time; Intervals' wellness history has the actuals.) Replanning a gap under way

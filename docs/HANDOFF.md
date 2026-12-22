@@ -116,6 +116,17 @@ threshold = 10K speed ÷ 103% (the Paces tab's 10K) and what Intervals has now (
 checkbox, a button sets it on Intervals and in Config `threshold_pace`. A 41:42 prediction gives
 6:55/mi, matching his current setting.
 
+## Refresh (built 2026-12-22, branch `refresh`)
+
+Fill gaps page, for a gap under way (filler already pushed and running):
+- **How it's tracking:** actual fitness, fatigue and form from Intervals' wellness (last 120 days) beside
+  the forecast on the Fill tab, as numbers and a chart, plus a suggestion line (rules in CLAUDE.md).
+- **Rest of the gap:** a 70-130% setting that scales the rest of the gap's build and lighter weeks; the
+  preview's "Fitness at the end" shows its effect. Recorded in the Fill tab's new `adjust` column.
+
+Tested headlessly with a fake Intervals (9 new tests). Not yet run against the user's real calendar;
+the comparison needs a gap pushed from the Fill gaps page, which writes the forecast it compares with.
+
 ## Unverified or open
 
 - **The threshold update on Intervals hasn't been run for real.** It uses the documented
